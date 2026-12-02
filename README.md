@@ -6,7 +6,7 @@
 
 VoltRay показывает заряд мыши, гарнитуры, клавиатуры и геймпада в области уведомлений Windows 11. В одной панели видны проценты, полосы заряда, тип подключения и состояние зарядки.
 
-**[Скачать VoltRay v13.0.0 для Windows 11 x64](https://github.com/chlenonozka/VoltRay/releases/download/v13.0.0/VoltRay-v13.0.0-win-x64.zip)** · [Все выпуски](https://github.com/chlenonozka/VoltRay/releases)
+**[Скачать VoltRay.exe для Windows 11 x64](https://github.com/chlenonozka/VoltRay/releases/latest/download/VoltRay.exe)** · [ZIP и другие выпуски](https://github.com/chlenonozka/VoltRay/releases)
 
 ### Интерфейс
 
@@ -15,6 +15,18 @@ VoltRay показывает заряд мыши, гарнитуры, клави
 ![Русская демонстрация VoltRay с изменением состояний устройств и предпросмотром цвета заряда](docs/media/ru/demo.gif)
 
 На иллюстрациях показан интерфейс VoltRay с демонстрационными показаниями.
+
+### Значки в трее
+
+![Снимок значков VoltRay прямо с панели задач Windows](docs/media/tray-closeup.png) ![Дуга значка клавиатуры заполняется по мере роста заряда](docs/media/tray-closeup.gif)
+
+На короткой GIF заряд клавиатуры растёт с 16% до 100%.
+
+![Значки мыши, наушников, клавиатуры и геймпада в обычном размере и крупным планом](docs/media/ru/tray.png)
+
+Длина цветной дуги показывает уровень заряда. Цвет зависит от выбранного диапазона, а для зарядки можно задать отдельный цвет.
+
+![Демонстрация значков VoltRay при зарядке, с процентами, в тёмной и светлой теме](docs/media/ru/tray.gif)
 
 ### Возможности
 
@@ -41,7 +53,7 @@ VoltRay показывает заряд мыши, гарнитуры, клави
 
 ### Как пользоваться
 
-1. Распакуйте архив и запустите `VoltRay.exe`. Установка не требуется. Если значки свёрнуты, откройте меню скрытых значков Windows рядом с часами.
+1. Запустите `VoltRay.exe`. Если скачали ZIP, сначала распакуйте архив. Если значки свёрнуты, откройте меню скрытых значков Windows рядом с часами.
 2. Щёлкните левой кнопкой по значку, чтобы открыть панель. Щёлкните правой, чтобы выбрать устройство, включить **Цифры на значке**, открыть настройки, обновить заряд или выйти.
 3. Нажмите шестерёнку в строке устройства, чтобы изменить цветовые диапазоны, цвет зарядки или имя. В **Дополнительно…** можно задать порог уведомления, выбрать и прослушать звук, показать или скрыть значок и сбросить цвета.
 4. Откройте меню со значком луны или солнца в правом верхнем углу панели, чтобы выбрать тему, язык или набор значков. Для переключения на русский выберите **Language → Русский**. Если все значки скрыты, запустите `VoltRay.exe` ещё раз. Откроется панель уже работающего приложения.
@@ -62,7 +74,7 @@ VoltRay написан на C++20 и использует Win32. Для сбор
 
 VoltRay shows the battery levels of your mouse, headset, keyboard, and gamepad in the Windows 11 system tray. Its flyout shows percentages, battery bars, connection types, and charging status at a glance.
 
-**[Download VoltRay v13.0.0 for Windows 11 x64](https://github.com/chlenonozka/VoltRay/releases/download/v13.0.0/VoltRay-v13.0.0-win-x64.zip)** · [All releases](https://github.com/chlenonozka/VoltRay/releases)
+**[Download VoltRay.exe for Windows 11 x64](https://github.com/chlenonozka/VoltRay/releases/latest/download/VoltRay.exe)** · [ZIP and other releases](https://github.com/chlenonozka/VoltRay/releases)
 
 ### Interface
 
@@ -71,6 +83,18 @@ VoltRay shows the battery levels of your mouse, headset, keyboard, and gamepad i
 ![English VoltRay demo showing device state changes and the battery color preview](docs/media/en/demo.gif)
 
 The images show the VoltRay interface with sample readings.
+
+### Tray icons
+
+![VoltRay icons captured directly from the Windows taskbar](docs/media/tray-closeup.png) ![The keyboard icon’s arc fills as the battery level rises](docs/media/tray-closeup.gif)
+
+The short GIF shows the keyboard’s battery level rising from 16% to 100%.
+
+![Mouse, headphones, keyboard, and gamepad tray icons at actual size and in close-up](docs/media/en/tray.png)
+
+The length of the colored arc shows the battery level. Set a color for each battery range and choose a separate color for charging.
+
+![VoltRay tray icons showing charging, percentages, and the dark and light themes](docs/media/en/tray.gif)
 
 ### Features
 
@@ -97,7 +121,7 @@ Percentage availability depends on the model, firmware, and connection mode. Whe
 
 ### Getting started
 
-1. Extract the ZIP and run `VoltRay.exe`. No installation is required. If you do not see the icons, open the hidden icons menu next to the Windows clock.
+1. Run `VoltRay.exe`. If you downloaded the ZIP, extract it first. If you do not see the icons, open the hidden icons menu next to the Windows clock.
 2. Left-click an icon to open the flyout. Right-click to select a device, enable **Numbers on icon**, open settings, refresh, or quit.
 3. Use the gear beside a device to change its color ranges, charging color, or display name. In **Advanced…**, set the alert threshold, pick and preview a sound, show or hide the tray icon, or reset the colors.
 4. Open the moon or sun menu at the top right of the flyout to choose the theme, language, or set of tray icons. To switch from Russian to English, choose **Язык → English**. If you hide every icon, run `VoltRay.exe` again to open the current instance’s flyout.
