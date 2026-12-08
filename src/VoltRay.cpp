@@ -51,15 +51,18 @@ constexpr UINT openFlyout = WM_APP + 4;
 constexpr UINT_PTR pollTimer = 1;
 constexpr UINT_PTR hotplugTimer = 2;
 constexpr UINT_PTR keyboardWakeTimer = 4;
+constexpr UINT_PTR mouseWakeTimer = 5;
 constexpr UINT activeRefreshMs = 60000;
 constexpr UINT idleRefreshMs = 120000;
 constexpr UINT flyoutRefreshMs = 5000;
+constexpr UINT mouseRefreshMs = 30000;
 constexpr int unknown = -1;
 constexpr wchar_t settingsKey[] = L"Software\\PeripheralBatteryTray";
 constexpr wchar_t trayWindowClass[] = L"PeripheralBatteryTrayWindow";
 constexpr wchar_t appName[] = L"VoltRay";
 constexpr int appIconResource = 1;
 constexpr size_t slotCount = 4;
+constexpr size_t mouseSlot = 0;
 constexpr size_t keyboardSlot = 2;
 constexpr size_t gamepadSlot = 3;
 constexpr wchar_t uiFont[] = L"Segoe UI Variable Text";
@@ -230,7 +233,7 @@ struct Scan {
     Choices choices;
     std::vector<Device> devices;
     std::array<size_t, slotCount> selected{};
-    bool retryKeyboardWakeOnMiss = false;
+    unsigned retryWakeOnMiss = 0;
 };
 std::vector<Device> listed;
 bool scanning = false;
@@ -1826,86 +1829,114 @@ DWORD WINAPI ScanWorker(void* state) {
     return 0;
 }
 
-enum class KeyboardWakeCheck { none, first, retry };
+enum class WakeCheck { none, first, retry };
 
-struct KeyboardWakeState {
+struct DeviceWakeState {
     bool registered = false;
     HANDLE classifiedDevice = nullptr;
-    bool isReceiver = false;
+    bool matchesProfile = false;
     ULONGLONG lastActivity = 0;
-    KeyboardWakeCheck timerCheck = KeyboardWakeCheck::none;
-    bool pendingScan = false;
+    ULONGLONG lastRequest = 0;
+    WakeCheck timerCheck = WakeCheck::none;
 };
-KeyboardWakeState keyboardWake;
+constexpr std::array wakeSlots{mouseSlot, keyboardSlot};
+std::array<DeviceWakeState, slotCount> deviceWake{};
+unsigned pendingWakeRetries = 0;
 
-void Refresh(HWND window, bool retryKeyboardWakeOnMiss = false) {
-    keyboardWake.pendingScan |= retryKeyboardWakeOnMiss;
+void Refresh(HWND window, unsigned retryWakeOnMiss = 0) {
+    pendingWakeRetries |= retryWakeOnMiss;
     if (scanning) { rescan = true; return; }
     auto scan = std::make_unique<Scan>();
     scan->window = window;
-    scan->retryKeyboardWakeOnMiss = keyboardWake.pendingScan;
+    scan->retryWakeOnMiss = pendingWakeRetries;
     for (size_t i = 0; i < slots.size(); ++i) scan->choices[i] = slots[i].choice;
     if (QueueUserWorkItem(ScanWorker, scan.get(), WT_EXECUTELONGFUNCTION)) {
         scan.release();
         scanning = true;
-        keyboardWake.pendingScan = false;
+        pendingWakeRetries = 0;
     }
 }
 
-bool WatchesK75Receiver() {
-    const auto& sample = slots[keyboardSlot].lastSample;
-    return sample.identity == L"usb-keyboard" && sample.connection == Connection::receiver;
+bool NeedsWakeRefresh(size_t index) {
+    const auto& reading = slots[index].shown;
+    return reading.stale || reading.level == unknown;
 }
 
-void UpdateKeyboardWakeRegistration(HWND window, bool enable) {
-    if (enable == keyboardWake.registered) return;
+bool TracksUsbMouse() {
+    const auto& slot = slots[mouseSlot];
+    const auto& sample = slot.lastSample;
+    return (slot.inTray || slot.alert.enabled) && sample.level != unknown &&
+           (sample.connection == Connection::receiver || sample.connection == Connection::usb);
+}
+
+bool WatchesWakeInput(size_t index) {
+    if (index == mouseSlot) return TracksUsbMouse() && NeedsWakeRefresh(index);
+    const auto& sample = slots[index].lastSample;
+    // A cached wired reading can precede a return to the receiver. Only receiver input can wake this watcher.
+    return sample.identity == L"usb-keyboard" &&
+           (sample.connection == Connection::receiver || sample.connection == Connection::usb);
+}
+
+UINT_PTR WakeTimer(size_t index) {
+    return index == mouseSlot ? mouseWakeTimer : keyboardWakeTimer;
+}
+
+void UpdateWakeRegistration(HWND window, size_t index, bool enable) {
+    auto& state = deviceWake[index];
+    if (enable == state.registered) return;
     constexpr DWORD wakeFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
-    const RAWINPUTDEVICE registration{0x01, 0x06, enable ? wakeFlags : DWORD(RIDEV_REMOVE),
+    const USHORT usage = index == mouseSlot ? 0x02 : 0x06;
+    const RAWINPUTDEVICE registration{0x01, usage, enable ? wakeFlags : DWORD(RIDEV_REMOVE),
                                       enable ? window : nullptr};
-    if (!enable) {
-        KillTimer(window, keyboardWakeTimer);
-        const bool registered = keyboardWake.registered;
-        keyboardWake = {};
-        keyboardWake.registered = registered;
-    }
-    if (RegisterRawInputDevices(&registration, 1, sizeof(registration)))
-        keyboardWake.registered = enable;
+    if (!RegisterRawInputDevices(&registration, 1, sizeof(registration))) return;
+    if (!enable) KillTimer(window, WakeTimer(index));
+    state = {};
+    state.registered = enable;
 }
 
-bool IsK75RawInputDevice(HANDLE device) {
-    if (device == keyboardWake.classifiedDevice) return keyboardWake.isReceiver;
-    keyboardWake.classifiedDevice = device;
-    keyboardWake.isReceiver = false;
+bool MatchesWakeInput(size_t index, HANDLE device) {
+    auto& state = deviceWake[index];
+    if (device == state.classifiedDevice) return state.matchesProfile;
+    state.classifiedDevice = device;
+    state.matchesProfile = false;
     wchar_t name[512]{};
     UINT length = std::size(name);
     const UINT read = GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, name, &length);
     if (read == UINT(-1) || read >= std::size(name)) return false;
     const auto path = Lower(name);
-    keyboardWake.isReceiver = std::any_of(std::begin(receiverProfiles), std::end(receiverProfiles),
+    state.matchesProfile = std::any_of(std::begin(receiverProfiles), std::end(receiverProfiles),
         [&](const ReceiverProfile& profile) {
-            return profile.protocol == ReceiverProtocol::CompXKeyboard && MatchesReceiver(path, profile);
+            return profile.kind == static_cast<int>(index) && MatchesReceiver(path, profile);
         });
-    return keyboardWake.isReceiver;
+    return state.matchesProfile;
 }
 
-void ScheduleKeyboardWakeCheck(HWND window, KeyboardWakeCheck check) {
-    const UINT delay = check == KeyboardWakeCheck::first ? 650 : 1600;
-    if (SetTimer(window, keyboardWakeTimer, delay, nullptr)) keyboardWake.timerCheck = check;
-    else Refresh(window, check == KeyboardWakeCheck::first);
+void ScheduleWakeCheck(HWND window, size_t index, WakeCheck check) {
+    const UINT delay = check == WakeCheck::first ? 650 : 1600;
+    if (SetTimer(window, WakeTimer(index), delay, nullptr)) deviceWake[index].timerCheck = check;
+    else Refresh(window, check == WakeCheck::first ? 1u << index : 0);
 }
 
-void HandleKeyboardActivity(HWND window, HRAWINPUT input) {
-    if (!keyboardWake.registered || !WatchesK75Receiver()) return;
-    // Only identify the source device. Key codes are not needed to detect activity.
+void HandleDeviceActivity(HWND window, HRAWINPUT input) {
+    if (!deviceWake[keyboardSlot].registered && !deviceWake[mouseSlot].registered) return;
+    // Only identify the source device. Key codes and mouse movements are not read.
     RAWINPUTHEADER header{};
     UINT size = sizeof(header);
     if (GetRawInputData(input, RID_HEADER, &header, &size, sizeof(header)) != sizeof(header) ||
-        header.dwType != RIM_TYPEKEYBOARD || !header.hDevice || !IsK75RawInputDevice(header.hDevice)) return;
+        !header.hDevice || (header.dwType != RIM_TYPEKEYBOARD && header.dwType != RIM_TYPEMOUSE)) return;
+    const size_t index = header.dwType == RIM_TYPEMOUSE ? mouseSlot : keyboardSlot;
+    auto& state = deviceWake[index];
+    if (!state.registered || !MatchesWakeInput(index, header.hDevice)) return;
     constexpr ULONGLONG wakeAfterIdleMs = 45000;
+    constexpr ULONGLONG wakeCooldownMs = 15000;
     const auto now = GetTickCount64();
-    const auto previous = std::exchange(keyboardWake.lastActivity, now);
-    if (!previous || now - previous >= wakeAfterIdleMs)
-        ScheduleKeyboardWakeCheck(window, KeyboardWakeCheck::first);
+    const auto previous = std::exchange(state.lastActivity, now);
+    if (state.timerCheck != WakeCheck::none || (state.lastRequest && now - state.lastRequest < wakeCooldownMs))
+        return;
+    if (NeedsWakeRefresh(index) || !previous || now - previous >= wakeAfterIdleMs) {
+        state.lastRequest = now;
+        ScheduleWakeCheck(window, index, WakeCheck::first);
+    }
 }
 
 constexpr wchar_t soundScheme[] = L"AppEvents\\Schemes\\Apps\\.Default\\";
@@ -3210,6 +3241,7 @@ SYSTEMTIME lastScanClock{};
 
 UINT PollInterval(bool flyoutVisible) {
     if (flyoutVisible) return flyoutRefreshMs;
+    if (TracksUsbMouse() && !NeedsWakeRefresh(mouseSlot)) return mouseRefreshMs;
     const bool active = std::any_of(slots.begin(), slots.end(), [](const Slot& slot) {
         const auto& battery = slot.shown;
         return battery.charging ||
@@ -3221,8 +3253,8 @@ UINT PollInterval(bool flyoutVisible) {
 
 void ArmPollTimer(HWND window) {
     const UINT interval = PollInterval(batteryFlyout != nullptr);
-    if (!SetCoalescableTimer(window, pollTimer, interval, nullptr,
-                            interval == idleRefreshMs ? 3000 : TIMERV_NO_COALESCING))
+    const UINT tolerance = interval == idleRefreshMs || interval == mouseRefreshMs ? 3000 : TIMERV_NO_COALESCING;
+    if (!SetCoalescableTimer(window, pollTimer, interval, nullptr, tolerance))
         SetTimer(window, pollTimer, interval, nullptr);
 }
 
@@ -4019,11 +4051,12 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             SetTimer(window, hotplugTimer, 700, nullptr);
         return TRUE;
     case WM_INPUT:
-        HandleKeyboardActivity(window, reinterpret_cast<HRAWINPUT>(lparam));
+        HandleDeviceActivity(window, reinterpret_cast<HRAWINPUT>(lparam));
         return DefWindowProcW(window, message, wparam, lparam);
     case WM_INPUT_DEVICE_CHANGE:
-        if (reinterpret_cast<HANDLE>(lparam) == keyboardWake.classifiedDevice)
-            keyboardWake.classifiedDevice = nullptr;
+        for (const auto index : wakeSlots)
+            if (reinterpret_cast<HANDLE>(lparam) == deviceWake[index].classifiedDevice)
+                deviceWake[index].classifiedDevice = nullptr;
         return 0;
     case WM_TIMER:
         if (wparam == pollTimer) {
@@ -4034,13 +4067,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             KillTimer(window, hotplugTimer);
             Refresh(window);
         }
-        if (wparam == keyboardWakeTimer) {
-            KillTimer(window, keyboardWakeTimer);
-            const auto check = std::exchange(keyboardWake.timerCheck, KeyboardWakeCheck::none);
-            const auto& battery = slots[keyboardSlot].shown;
-            if (WatchesK75Receiver() && (check == KeyboardWakeCheck::first ||
-                (check == KeyboardWakeCheck::retry && (battery.stale || battery.level == unknown))))
-                Refresh(window, check == KeyboardWakeCheck::first);
+        if (wparam == keyboardWakeTimer || wparam == mouseWakeTimer) {
+            const auto index = wparam == mouseWakeTimer ? mouseSlot : keyboardSlot;
+            KillTimer(window, wparam);
+            const auto check = std::exchange(deviceWake[index].timerCheck, WakeCheck::none);
+            if (WatchesWakeInput(index) && (check == WakeCheck::first ||
+                (check == WakeCheck::retry && NeedsWakeRefresh(index))))
+                Refresh(window, check == WakeCheck::first ? 1u << index : 0);
         }
         return 0;
     case soundFinished:
@@ -4087,12 +4120,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         scanning = false;
         lastScanAt = GetTickCount64();
         GetLocalTime(&lastScanClock);
-        const bool watchKeyboard = WatchesK75Receiver();
-        UpdateKeyboardWakeRegistration(window, watchKeyboard);
-        const auto& keyboardBattery = slots[keyboardSlot].shown;
-        if (watchKeyboard && scan->retryKeyboardWakeOnMiss && keyboardWake.timerCheck == KeyboardWakeCheck::none &&
-            (keyboardBattery.stale || keyboardBattery.level == unknown))
-            ScheduleKeyboardWakeCheck(window, KeyboardWakeCheck::retry);
+        for (const auto index : wakeSlots) {
+            const bool watch = WatchesWakeInput(index);
+            UpdateWakeRegistration(window, index, watch);
+            if (watch && (scan->retryWakeOnMiss & (1u << index)) &&
+                deviceWake[index].timerCheck == WakeCheck::none && NeedsWakeRefresh(index))
+                ScheduleWakeCheck(window, index, WakeCheck::retry);
+        }
         UpdateBatteryFlyout();
         ArmPollTimer(window);
         if (rescan) { rescan = false; Refresh(window); }
@@ -4100,7 +4134,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
     }
     case WM_DESTROY:
         TakeScanResult(true);
-        UpdateKeyboardWakeRegistration(window, false);
+        for (const auto index : wakeSlots) UpdateWakeRegistration(window, index, false);
         if (batteryFlyout) DestroyWindow(batteryFlyout);
         KillTimer(window, pollTimer);
         KillTimer(window, hotplugTimer);
@@ -4150,7 +4184,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
         slots[i].lastSample = ReadLastSample(slots[i]);
         ShowRememberedStatus(handle, i);
     }
-    UpdateKeyboardWakeRegistration(handle, WatchesK75Receiver());
+    for (const auto index : wakeSlots) UpdateWakeRegistration(handle, index, WatchesWakeInput(index));
     ArmPollTimer(handle);
     Refresh(handle);
     MSG message{};
